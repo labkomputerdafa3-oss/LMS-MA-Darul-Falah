@@ -1,0 +1,6 @@
+{
+  "name": "LMS MA Darul Falah",
+  "description": "School Learning Management System untuk MA Darul Falah dengan manajemen tahun ajaran, kelas, guru, siswa, mata pelajaran, materi, tugas, dan interaksi guru-siswa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

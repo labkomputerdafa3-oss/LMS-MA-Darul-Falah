@@ -1,0 +1,635 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'labkomputerdafa3@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTeacher() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru';
+    }
+
+    function isStaff() {
+      return isAdmin() || isTeacher();
+    }
+
+    function isValidSchoolId(val) {
+      return val is string && val == 'ma-darul-falah';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'createdAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'schoolId', 'displayName', 'role', 'classId', 'className', 'linkedRecordId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'schoolId', 'displayName', 'role', 'classId', 'className', 'linkedRecordId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        isValidSchoolId(data.schoolId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['admin', 'guru', 'siswa'] &&
+        data.classId is string && data.classId.size() <= 128 &&
+        data.className is string && data.className.size() <= 80 &&
+        data.linkedRecordId is string && data.linkedRecordId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isAllowedInitialRole(data) {
+      return (isBootstrappedAdmin() && data.role == 'admin') ||
+        (data.role == 'siswa' && data.linkedRecordId == '') ||
+        (
+          data.role in ['guru', 'siswa'] &&
+          data.linkedRecordId != '' &&
+          isValidId(data.linkedRecordId) &&
+          exists(/databases/$(database)/documents/roleInvites/$(data.linkedRecordId)) &&
+          get(/databases/$(database)/documents/roleInvites/$(data.linkedRecordId)).data.email == request.auth.token.email &&
+          get(/databases/$(database)/documents/roleInvites/$(data.linkedRecordId)).data.role == data.role
+        );
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleInvite(data) {
+      return data.keys().hasAll(['schoolId', 'email', 'role', 'recordId', 'nama', 'classId', 'className', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'email', 'role', 'recordId', 'nama', 'classId', 'className', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role in ['guru', 'siswa'] &&
+        isValidId(data.recordId) &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.classId is string && data.classId.size() <= 128 &&
+        data.className is string && data.className.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicYear(data) {
+      return data.keys().hasAll(['schoolId', 'yearLabel', 'semester', 'isActive', 'startDate', 'endDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'yearLabel', 'semester', 'isActive', 'startDate', 'endDate', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.yearLabel is string && data.yearLabel.size() >= 4 && data.yearLabel.size() <= 32 &&
+        data.semester in ['Ganjil', 'Genap'] &&
+        data.isActive is bool &&
+        data.startDate is string && data.startDate.size() >= 4 && data.startDate.size() <= 20 &&
+        data.endDate is string && data.endDate.size() >= 4 && data.endDate.size() <= 20 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolClass(data) {
+      return data.keys().hasAll(['schoolId', 'name', 'tingkat', 'jurusan', 'waliKelasName', 'academicYearId', 'capacity', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'name', 'tingkat', 'jurusan', 'waliKelasName', 'academicYearId', 'capacity', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.tingkat in ['X', 'XI', 'XII'] &&
+        data.jurusan in ['IPA', 'IPS', 'Keagamaan', 'Umum'] &&
+        data.waliKelasName is string && data.waliKelasName.size() <= 120 &&
+        isValidId(data.academicYearId) &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['schoolId', 'nip', 'nama', 'mataPelajaranUtama', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'nip', 'nama', 'mataPelajaranUtama', 'status', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.nip is string && data.nip.size() >= 1 && data.nip.size() <= 40 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.mataPelajaranUtama is string && data.mataPelajaranUtama.size() >= 1 && data.mataPelajaranUtama.size() <= 120 &&
+        data.status in ['Aktif', 'Nonaktif'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherContact(data, teacherId) {
+      return data.keys().hasAll(['schoolId', 'teacherId', 'email', 'noHp', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'teacherId', 'email', 'noHp', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.teacherId is string && data.teacherId == teacherId && isValidId(data.teacherId) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.noHp is string && data.noHp.size() <= 32 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['schoolId', 'nisn', 'nama', 'classId', 'className', 'jenisKelamin', 'tahunMasuk', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'nisn', 'nama', 'classId', 'className', 'jenisKelamin', 'tahunMasuk', 'status', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.nisn is string && data.nisn.size() >= 1 && data.nisn.size() <= 40 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        data.jenisKelamin in ['L', 'P'] &&
+        data.tahunMasuk is string && data.tahunMasuk.size() >= 4 && data.tahunMasuk.size() <= 10 &&
+        data.status in ['Aktif', 'Lulus', 'Pindah'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentContact(data, studentId) {
+      return data.keys().hasAll(['schoolId', 'studentId', 'email', 'noHp', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'studentId', 'email', 'noHp', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.studentId is string && data.studentId == studentId && isValidId(data.studentId) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.noHp is string && data.noHp.size() <= 32 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['schoolId', 'kode', 'nama', 'kelompok', 'classId', 'className', 'teacherId', 'teacherUid', 'teacherName', 'academicYearId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'kode', 'nama', 'kelompok', 'classId', 'className', 'teacherId', 'teacherUid', 'teacherName', 'academicYearId', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.kode is string && data.kode.size() >= 1 && data.kode.size() <= 24 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.kelompok in ['PAI & Bahasa Arab', 'Umum', 'Peminatan'] &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        data.teacherId is string && data.teacherId.size() <= 128 &&
+        data.teacherUid is string && data.teacherUid.size() <= 128 &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        isValidId(data.academicYearId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMaterial(data) {
+      return data.keys().hasAll(['schoolId', 'title', 'description', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'teacherUid', 'teacherName', 'contentType', 'contentBody', 'fileName', 'fileMimeType', 'fileSize', 'fileDataBase64', 'externalUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'title', 'description', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'teacherUid', 'teacherName', 'contentType', 'contentBody', 'fileName', 'fileMimeType', 'fileSize', 'fileDataBase64', 'externalUrl', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.description is string && data.description.size() <= 2000 &&
+        isValidId(data.subjectId) &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        isValidId(data.academicYearId) &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        data.contentType in ['dokumen', 'teks', 'tautan'] &&
+        data.contentBody is string && data.contentBody.size() <= 40000 &&
+        data.fileName is string && data.fileName.size() <= 200 &&
+        data.fileMimeType is string && data.fileMimeType.size() <= 120 &&
+        data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 600000 &&
+        data.fileDataBase64 is string && data.fileDataBase64.size() <= 700000 &&
+        data.externalUrl is string && data.externalUrl.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['schoolId', 'title', 'instructions', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'teacherUid', 'teacherName', 'dueDate', 'maxScore', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'title', 'instructions', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'teacherUid', 'teacherName', 'dueDate', 'maxScore', 'status', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.instructions is string && data.instructions.size() >= 1 && data.instructions.size() <= 8000 &&
+        isValidId(data.subjectId) &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        isValidId(data.academicYearId) &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 40 &&
+        data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 100 &&
+        data.status in ['Aktif', 'Ditutup'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['schoolId', 'assignmentId', 'assignmentTitle', 'subjectId', 'classId', 'teacherUid', 'studentUid', 'studentName', 'answerText', 'fileName', 'fileDataBase64', 'status', 'score', 'feedback', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'assignmentId', 'assignmentTitle', 'subjectId', 'classId', 'teacherUid', 'studentUid', 'studentName', 'answerText', 'fileName', 'fileDataBase64', 'status', 'score', 'feedback', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        isValidId(data.assignmentId) &&
+        data.assignmentTitle is string && data.assignmentTitle.size() >= 1 && data.assignmentTitle.size() <= 160 &&
+        isValidId(data.subjectId) &&
+        isValidId(data.classId) &&
+        isValidId(data.teacherUid) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.answerText is string && data.answerText.size() <= 15000 &&
+        data.fileName is string && data.fileName.size() <= 200 &&
+        data.fileDataBase64 is string && data.fileDataBase64.size() <= 600000 &&
+        data.status in ['Dikumpulkan', 'Dinilai'] &&
+        data.score is number && data.score >= 0 && data.score <= 100 &&
+        data.feedback is string && data.feedback.size() <= 2000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDiscussion(data) {
+      return data.keys().hasAll(['schoolId', 'subjectId', 'subjectName', 'classId', 'className', 'authorUid', 'authorName', 'authorRole', 'topicType', 'title', 'message', 'parentId', 'isResolved', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'subjectId', 'subjectName', 'classId', 'className', 'authorUid', 'authorName', 'authorRole', 'topicType', 'title', 'message', 'parentId', 'isResolved', 'createdAt', 'updatedAt']) &&
+        isValidSchoolId(data.schoolId) &&
+        isValidId(data.subjectId) &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.authorRole in ['admin', 'guru', 'siswa'] &&
+        data.topicType in ['diskusi', 'pertanyaan', 'pengumuman'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 4000 &&
+        data.parentId is string && data.parentId.size() <= 128 &&
+        data.isResolved is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() &&
+        isValidAdminRecord(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        (isBootstrappedAdmin() || isAdmin());
+      allow update: if false;
+      allow delete: if isValidId(userId) && isBootstrappedAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAllowedInitialRole(incoming());
+      allow update: if isValidId(userId) && isVerifiedUser() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'classId', 'className', 'linkedRecordId', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().linkedRecordId == existing().linkedRecordId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'classId', 'className', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isBootstrappedAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && docId == 'info' &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && docId == 'info' &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /roleInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && isVerifiedUser() &&
+        (isAdmin() || existing().email == request.auth.token.email);
+      allow list: if isVerifiedUser() &&
+        (isBootstrappedAdmin() || resource.data.email == request.auth.token.email);
+      allow create: if isValidId(inviteId) && isAdmin() &&
+        isValidRoleInvite(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId) && isAdmin() &&
+        isValidRoleInvite(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'recordId', 'nama', 'classId', 'className', 'updatedAt']);
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    match /academicYears/{yearId} {
+      allow get: if isValidId(yearId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(yearId) && isAdmin() &&
+        isValidAcademicYear(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(yearId) && isAdmin() &&
+        isValidAcademicYear(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['yearLabel', 'semester', 'isActive', 'startDate', 'endDate', 'updatedAt']);
+      allow delete: if isValidId(yearId) && isAdmin();
+    }
+
+    match /classes/{classId} {
+      allow get: if isValidId(classId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(classId) && isAdmin() &&
+        isValidSchoolClass(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/academicYears/$(incoming().academicYearId));
+      allow update: if isValidId(classId) && isAdmin() &&
+        isValidSchoolClass(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tingkat', 'jurusan', 'waliKelasName', 'academicYearId', 'capacity', 'updatedAt']);
+      allow delete: if isValidId(classId) && isAdmin();
+    }
+
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(teacherId) && isAdmin() &&
+        isValidTeacher(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherId) && isAdmin() &&
+        isValidTeacher(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nip', 'nama', 'mataPelajaranUtama', 'status', 'updatedAt']);
+      allow delete: if isValidId(teacherId) && isAdmin();
+    }
+
+    match /teacherContacts/{teacherId} {
+      allow get: if isValidId(teacherId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(teacherId) && isAdmin() &&
+        isValidTeacherContact(incoming(), teacherId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherId) && isAdmin() &&
+        isValidTeacherContact(incoming(), teacherId) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().teacherId == existing().teacherId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'noHp', 'updatedAt']);
+      allow delete: if isValidId(teacherId) && isAdmin();
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(studentId) && isAdmin() &&
+        isValidStudent(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow update: if isValidId(studentId) && isAdmin() &&
+        isValidStudent(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nisn', 'nama', 'classId', 'className', 'jenisKelamin', 'tahunMasuk', 'status', 'updatedAt']);
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    match /studentContacts/{studentId} {
+      allow get: if isValidId(studentId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(studentId) && isAdmin() &&
+        isValidStudentContact(incoming(), studentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId) && isAdmin() &&
+        isValidStudentContact(incoming(), studentId) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().studentId == existing().studentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'noHp', 'updatedAt']);
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(subjectId) && isAdmin() &&
+        isValidSubject(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+        exists(/databases/$(database)/documents/academicYears/$(incoming().academicYearId));
+      allow update: if isValidId(subjectId) && isAdmin() &&
+        isValidSubject(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['kode', 'nama', 'kelompok', 'classId', 'className', 'teacherId', 'teacherUid', 'teacherName', 'academicYearId', 'updatedAt']);
+      allow delete: if isValidId(subjectId) && isAdmin();
+    }
+
+    match /materials/{materialId} {
+      allow get: if isValidId(materialId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(materialId) && isStaff() &&
+        isValidMaterial(incoming()) &&
+        incoming().teacherUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+      allow update: if isValidId(materialId) && isVerifiedUser() &&
+        isValidMaterial(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'teacherUid', 'teacherName', 'contentType', 'contentBody', 'fileName', 'fileMimeType', 'fileSize', 'fileDataBase64', 'externalUrl', 'updatedAt'])
+          ) ||
+          (
+            isTeacher() &&
+            existing().teacherUid == request.auth.uid &&
+            incoming().teacherUid == existing().teacherUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'contentType', 'contentBody', 'fileName', 'fileMimeType', 'fileSize', 'fileDataBase64', 'externalUrl', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(materialId) && isVerifiedUser() &&
+        (isAdmin() || (isTeacher() && existing().teacherUid == request.auth.uid));
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(assignmentId) && isStaff() &&
+        isValidAssignment(incoming()) &&
+        incoming().teacherUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+      allow update: if isValidId(assignmentId) && isVerifiedUser() &&
+        isValidAssignment(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'instructions', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'teacherUid', 'teacherName', 'dueDate', 'maxScore', 'status', 'updatedAt'])
+          ) ||
+          (
+            isTeacher() &&
+            existing().teacherUid == request.auth.uid &&
+            incoming().teacherUid == existing().teacherUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'instructions', 'subjectId', 'subjectName', 'classId', 'className', 'academicYearId', 'dueDate', 'maxScore', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(assignmentId) && isVerifiedUser() &&
+        (isAdmin() || (isTeacher() && existing().teacherUid == request.auth.uid));
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isVerifiedUser() &&
+        (isAdmin() || existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid);
+      allow list: if isVerifiedUser() &&
+        (isBootstrappedAdmin() || resource.data.studentUid == request.auth.uid || resource.data.teacherUid == request.auth.uid);
+      allow create: if isValidId(submissionId) && isVerifiedUser() &&
+        isValidSubmission(incoming()) &&
+        incoming().studentUid == request.auth.uid &&
+        incoming().status == 'Dikumpulkan' &&
+        incoming().score == 0 &&
+        incoming().feedback == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId));
+      allow update: if isValidId(submissionId) && isVerifiedUser() &&
+        isValidSubmission(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().assignmentId == existing().assignmentId &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().teacherUid == existing().teacherUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'score', 'feedback', 'answerText', 'fileName', 'fileDataBase64', 'updatedAt'])
+          ) ||
+          (
+            isTeacher() &&
+            existing().teacherUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'score', 'feedback', 'updatedAt'])
+          ) ||
+          (
+            existing().studentUid == request.auth.uid &&
+            existing().status != 'Dinilai' &&
+            incoming().status == 'Dikumpulkan' &&
+            incoming().score == existing().score &&
+            incoming().feedback == existing().feedback &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['answerText', 'fileName', 'fileDataBase64', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(submissionId) && isAdmin();
+    }
+
+    match /discussions/{discussionId} {
+      allow get: if isValidId(discussionId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.schoolId == 'ma-darul-falah';
+      allow create: if isValidId(discussionId) && isVerifiedUser() &&
+        isValidDiscussion(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        ((incoming().authorRole == 'admin' && isAdmin()) || (incoming().authorRole == 'guru' && isTeacher()) || (incoming().authorRole == 'siswa')) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+      allow update: if isValidId(discussionId) && isVerifiedUser() &&
+        isValidDiscussion(incoming()) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().subjectId == existing().subjectId &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().authorRole == existing().authorRole &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isResolved', 'title', 'message', 'topicType', 'updatedAt'])
+          ) ||
+          (
+            isTeacher() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isResolved', 'title', 'message', 'updatedAt'])
+          ) ||
+          (
+            existing().authorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(discussionId) && isVerifiedUser() &&
+        (isAdmin() || existing().authorUid == request.auth.uid);
+    }
+  }
+}
